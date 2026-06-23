@@ -1,0 +1,19 @@
+version: 2.1
+
+jobs:
+  verify:
+    docker:
+      - image: rocker/tidyverse:4.4.3
+    steps:
+      - checkout
+      - run:
+          name: Run automated checks
+          command: Rscript scripts/run_tests.R
+      - run:
+          name: Rebuild analysis artifacts
+          command: Rscript scripts/run_pipeline.R
+
+workflows:
+  portfolio-verification:
+    jobs:
+      - verify

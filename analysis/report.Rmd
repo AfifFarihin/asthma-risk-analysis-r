@@ -1,0 +1,190 @@
+---
+title: "Asthma Classification Under Data Quality Constraints"
+author: "Muhammad Afif Farihin"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: cosmo
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+summary_data <- readr::read_csv("outputs/metrics/dataset_summary.csv", show_col_types = FALSE)
+quality <- readr::read_csv("outputs/metrics/data_quality_audit.csv", show_col_types = FALSE)
+models <- readr::read_csv("outputs/metrics/model_comparison.csv", show_col_types = FALSE)
+coefficients <- readr::read_csv("outputs/metrics/model_coefficients.csv", show_col_types = FALSE)
+best_model <- models[which.max(models$balanced_accuracy), ]
+risk_model <- models[models$model == "Risk factors only", ]
+symptom_model <- models[models$model == "Risk factors + symptoms", ]
+auc_gain <- symptom_model$roc_auc - risk_model$roc_auc
+balanced_accuracy_gain <- symptom_model$balanced_accuracy - risk_model$balanced_accuracy
+percent <- function(x, digits = 1) paste0(round(100 * x, digits), "%")
+```
+
+> **Portfolio scope:** This is an educational analysis of a de-identified,
+> course-provided adaptation of a public synthetic dataset. It is not a clinical
+> diagnostic tool, and its associations should not be interpreted as causal.
+
+# Executive summary
+
+This project turns a university group assignment into a reproducible analysis of
+messy healthcare-style data. The source contains `r format(summary_data$raw_rows,
+big.mark = ",")` records and 27 fields. Only `r
+format(summary_data$valid_outcome_rows, big.mark = ",")` records have a valid
+diagnosis, and `r percent(summary_data$positive_rate)` of those records are
+positive. That imbalance makes raw accuracy an unsafe headline metric.
+
+Two logistic models were evaluated on the same stratified, held-out test set:
+
+- a **risk-factor model** using demographics, lifestyle, environmental exposure,
+  medical history, and lung function;
+- a **symptom-aware model** that adds six reported symptom fields.
+
+The best held-out result was **`r best_model$model`**, with ROC AUC `r
+sprintf("%.3f", best_model$roc_auc)` and balanced accuracy `r
+sprintf("%.3f", best_model$balanced_accuracy)`. The result is useful as a
+classification demonstration, but the dataset's synthetic origin and extensive
+quality defects prevent clinical generalization.
+
+# Data provenance
+
+The upstream [Asthma Disease Dataset](https://www.kaggle.com/datasets/rabieelkharoua/asthma-disease-dataset)
+was published by Rabie El Kharoua under CC BY 4.0. The course version used here
+removes `PatientID` and `DoctorInCharge`, expands the record count, and introduces
+deliberate quality problems for a cleaning assignment. The repository does not
+represent the adapted file as the unchanged upstream dataset.
+
+The table contains no names, contact details, patient IDs, dates of birth, or
+free-text notes. A schema check stops the workflow if an unexpected identifying
+field appears.
+
+# Data quality assessment
+
+```{r data-quality-figure, echo=FALSE, out.width='100%', fig.alt='Bar chart of input quality issue rates by field'}
+knitr::include_graphics(normalizePath("outputs/figures/data-quality.png"), rel_path = FALSE)
+```
+
+The cleaning layer treats each defect explicitly:
+
+1. Literal `NA` and blank cells become missing values.
+2. Embedded underscores in continuous measurements are removed before parsing.
+3. Continuous values outside documented ranges become missing.
+4. Categorical values outside their code sets become missing.
+5. Duplicate rows are removed before analysis.
+6. Missing predictors are imputed from the training partition only, with a
+   missingness indicator retained for every affected predictor.
+7. Records with a missing outcome are excluded from model fitting and evaluation.
+
+The raw and processed data remain separate. The pipeline writes the cleaned table
+to `data/processed/`, while every field-level cleaning count is retained in
+`outputs/metrics/data_quality_audit.csv`.
+
+```{r quality-table, echo=FALSE}
+quality |>
+  dplyr::arrange(dplyr::desc(issue_rate)) |>
+  dplyr::slice_head(n = 10) |>
+  dplyr::mutate(issue_rate = percent(issue_rate)) |>
+  dplyr::select(field, missing_input, repaired_format, malformed, invalid_domain, issue_rate) |>
+  knitr::kable(
+    col.names = c("Field", "Missing", "Repaired format", "Malformed", "Invalid domain", "Issue rate"),
+    caption = "Ten fields with the highest pre-cleaning issue rates"
+  )
+```
+
+# Class imbalance
+
+```{r prevalence-figure, echo=FALSE, out.width='100%', fig.alt='Bar chart comparing asthma and no-asthma prevalence'}
+knitr::include_graphics(normalizePath("outputs/figures/outcome-prevalence.png"), rel_path = FALSE)
+```
+
+An always-positive classifier would appear accurate because positive diagnoses
+dominate the valid records, while providing zero specificity. The evaluation
+therefore emphasizes balanced accuracy, sensitivity, specificity, ROC AUC, and
+Brier score alongside conventional accuracy.
+
+# Modeling design
+
+The data are split 75/25 within each outcome class using a fixed seed. Continuous
+predictors are median-imputed and standardized using training statistics.
+Categorical predictors use the training mode and fixed factor levels. These
+transformations are then applied unchanged to the test set, avoiding preprocessing
+leakage.
+
+Logistic regression was selected for interpretability and because it provides a
+strong, auditable baseline for a portfolio dataset of this size. The classification
+threshold is selected on training predictions to maximize balanced accuracy and is
+then frozen before test evaluation.
+
+The risk-factor model intentionally excludes reported symptoms. Comparing it with
+the symptom-aware model makes the feature-timing assumption visible instead of
+quietly treating all columns as equally available at prediction time.
+
+# Held-out results
+
+```{r results-table, echo=FALSE}
+models |>
+  dplyr::mutate(dplyr::across(
+    c(accuracy, balanced_accuracy, sensitivity, specificity, precision, f1, roc_auc),
+    ~ sprintf("%.3f", .x)
+  )) |>
+  dplyr::select(model, threshold, accuracy, balanced_accuracy, sensitivity, specificity, roc_auc, brier_score) |>
+  knitr::kable(
+    digits = 3,
+    col.names = c("Model", "Threshold", "Accuracy", "Balanced accuracy", "Sensitivity", "Specificity", "ROC AUC", "Brier score"),
+    caption = "Performance on the untouched test partition"
+  )
+```
+
+```{r model-comparison-figure, echo=FALSE, out.width='100%', fig.alt='Grouped bars comparing held-out model metrics'}
+knitr::include_graphics(normalizePath("outputs/figures/model-comparison.png"), rel_path = FALSE)
+```
+
+```{r roc-figure, echo=FALSE, out.width='100%', fig.alt='ROC curves for the two fitted logistic models'}
+knitr::include_graphics(normalizePath("outputs/figures/roc-curves.png"), rel_path = FALSE)
+```
+
+```{r calibration-figure, echo=FALSE, out.width='100%', fig.alt='Observed versus predicted asthma rate by probability decile'}
+knitr::include_graphics(normalizePath("outputs/figures/calibration.png"), rel_path = FALSE)
+```
+
+# Interpretation
+
+The risk-factor-only model reaches ROC AUC `r sprintf("%.3f",
+risk_model$roc_auc)` and balanced accuracy `r sprintf("%.3f",
+risk_model$balanced_accuracy)`. Adding symptoms changes ROC AUC to `r
+sprintf("%.3f", symptom_model$roc_auc)` and balanced accuracy to `r
+sprintf("%.3f", symptom_model$balanced_accuracy)`.
+
+Adding symptoms improved ROC AUC by `r sprintf("%.3f", auc_gain)` and balanced
+accuracy by `r sprintf("%.1f", 100 * balanced_accuracy_gain)` percentage points.
+The risk-factor model was already strong, so the result suggests that the synthetic
+course target carries substantial signal outside the six symptom fields while
+symptoms still improve class-balanced classification.
+
+Coefficient outputs include odds ratios and 95% Wald intervals, but they remain
+associational. Missingness indicators, correlated exposures, synthetic generation,
+and extensive repair decisions all limit explanatory interpretation.
+
+# Limitations
+
+- The public source is synthetic and the course adaptation process is not fully
+  documented.
+- Several categorical fields have unusually high invalid-value rates. Mode
+  imputation retains sample size but may compress real variation.
+- The outcome is highly imbalanced and may reflect a generated decision rule rather
+  than clinical prevalence.
+- There is no external validation cohort, longitudinal timing, medication data, or
+  spirometry quality information.
+- Symptoms may occur close to the diagnosis decision, so the symptom-aware model is
+  not presented as a pre-screening model.
+
+# Reproducibility
+
+The full workflow runs in a pinned R Docker image. It validates the schema, audits
+and cleans the raw data, creates a stratified split, fits both models, writes the
+metrics and figures, runs automated checks, and renders this report. CircleCI uses
+the same R image for a clean-environment verification.

@@ -1,0 +1,14 @@
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+*.Rproj
+.DS_Store
+Thumbs.db
+
+data/processed/*
+!data/processed/.gitkeep
+
+*.log
+*.tmp
+*.html.lock

@@ -1,0 +1,14 @@
+services:
+  analysis:
+    build: .
+    working_dir: /project
+    volumes:
+      - .:/project
+    command: Rscript scripts/run_pipeline.R
+
+  test:
+    build: .
+    working_dir: /project
+    volumes:
+      - .:/project
+    command: Rscript scripts/run_tests.R
